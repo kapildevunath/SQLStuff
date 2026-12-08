@@ -1,0 +1,51 @@
+/*
+When troubleshooting performance in a SQL Server XML execution plan (.sqlplan), searching for specific XML elements and attributes quickly exposes bottlenecks without clicking through every operator in the graphical viewer.
+Here are the highest-value keywords and XML attributes to search for using Ctrl+F in the XML file or via XQuery against the plan cache:
+
+1. Warnings & Red Flags
+
+• Warnings. The parent tag for any execution warning (missing join predicates, spills, implicit conversions, etc.).
+• SpillToTempDb. Indicates that a Sort or Hash Match ran out of granted memory and wrote intermediate data to tempdb on disk.
+• ColumnsWithNoStatistics. Flags columns where SQL Server had to guess cardinality because statistics were missing or couldn't be created.
+• PlanAffectingConvert. Exposes implicit data type conversions (such as CONVERT_IMPLICIT) that prevent index seeks or skew row estimates.
+• NoJoinPredicate. Identifies accidental Cartesian products (cross joins) where join conditions were missed.
+• UnmatchedIndexes. Shows filtered indexes that couldn't be used because the query was parameterized.
+
+2. Expensive Operations & Index Issues
+
+• MissingIndexes. Contains SQL Server's exact CREATE INDEX recommendations and the estimated percentage impact (Impact="...").
+• TableScan. Indicates a heap table without a clustered index was read from top to bottom.
+• IndexScan. Used for both Clustered Index Scans and Nonclustered Index Scans (check the Ordered attribute or PhysicalOp to see the exact type).
+• Lookup="1". Identifies Key Lookups or RID Lookups, which occur when a nonclustered index doesn't cover all required columns and forces extra reads against the base table.
+• Parallelism. Finds parallel execution operators (Distribute Streams, Repartition Streams, Gather Streams)—useful for spotting thread skew or excessive CXPACKET waits.
+https://www.sqlservercentral.com/blogs/finding-key-lookups-in-cached-execution-plans
+https://blog.sqlauthority.com/2026/02/09/sql-server-execution-plans-and-indexing-strategies-quick-guide/
+
+3. Optimizer & Parameter Sniffing Clues
+
+• StatementOptmEarlyAbortReason. Reveals if the optimizer gave up early instead of finding the best plan. Common values are TimeOut (plan was too complex) or MemoryLimitExceeded.
+• ParameterList. Lists the exact ParameterCompiledValue (what the plan was built for) alongside ParameterRuntimeValue (what was actually passed), making it the fastest way to prove parameter sniffing.
+• NonParallelPlanReason. Explains why SQL Server refused to run a heavy query in parallel (e.g., MaxDOPSetToOne, CouldNotGenerateValidParallelPlan).
+• CachedPlanSize / CompileTime / CompileCPU. High values here indicate bloated plans or heavy CPU spent just compiling the query.
+https://www.sqlservercentral.com/blogs/performing-fast-searches-of-query-plans
+
+4. Memory & Resource Metrics
+
+• MemoryGrantInfo. Shows how much memory the query requested (RequestedMemory), actually received (GrantedMemory), and peaked at (MaxUsedMemory).
+• WaitStats. Available in newer actual execution plans; lists the top wait types (WaitType) and durations (WaitTimeMs) incurred during execution.
+• RunTimeCountersPerThread. Shows ActualRows vs. ActualRebinds/ActualRewinds per thread—useful for spotting massive row estimation discrepancies (EstimateRows vs. ActualRows).
+https://blog.sqlauthority.com/2026/02/09/sql-server-execution-plans-and-indexing-strategies-quick-guide/
+*/
+
+WITH XMLNAMESPACES (DEFAULT 'http://schemas.microsoft.com/sqlserver/2004/07/showplan')
+SELECT TOP 20
+    qs.execution_count,
+    qs.total_elapsed_time / 1000 AS total_elapsed_ms,
+    st.text AS query_text,
+    qp.query_plan
+FROM sys.dm_exec_query_stats AS qs
+CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
+CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+WHERE qp.query_plan.exist('//Warnings') = 1
+   -- Swap '//Warnings' for '//MissingIndexes', '//RelOp[@PhysicalOp="Table Scan"]', etc.
+ORDER BY qs.total_elapsed_time DESC;
